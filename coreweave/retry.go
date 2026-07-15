@@ -35,7 +35,7 @@ var (
 func baseRetryPolicy(resp *http.Response, err error) (bool, error) {
 	if err != nil {
 		var v *url.Error
-		if errors.Is(err, v) {
+		if errors.As(err, &v) {
 			// Don't retry if the error was due to too many redirects.
 			if redirectsErrorRe.MatchString(v.Error()) {
 				return false, v
@@ -55,7 +55,8 @@ func baseRetryPolicy(resp *http.Response, err error) (bool, error) {
 			if notTrustedErrorRe.MatchString(v.Error()) {
 				return false, v
 			}
-			if errors.Is(v, &tls.CertificateVerificationError{}) {
+			var certErr *tls.CertificateVerificationError
+			if errors.As(v, &certErr) {
 				return false, v
 			}
 		}
