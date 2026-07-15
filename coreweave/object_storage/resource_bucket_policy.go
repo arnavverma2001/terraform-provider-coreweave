@@ -15,6 +15,7 @@ import (
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -40,8 +41,9 @@ type BucketPolicyResource struct {
 }
 
 type BucketPolicyResourceModel struct {
-	Bucket types.String `tfsdk:"bucket"`
-	Policy types.String `tfsdk:"policy"`
+	Bucket   types.String   `tfsdk:"bucket"`
+	Policy   types.String   `tfsdk:"policy"`
+	Timeouts timeouts.Value `tfsdk:"timeouts"`
 }
 
 func (b *BucketPolicyResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -75,17 +77,21 @@ func (b *BucketPolicyResource) Schema(ctx context.Context, req resource.SchemaRe
 				Required:            true,
 				MarkdownDescription: "Text of the policy. Must be valid JSON. The coreweave_object_storage_bucket_policy_document data source may be used, simply reference the `.json` attribute of the data source.",
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+			}),
 		},
 	}
 }
 
-func waitForBucketPolicy(parentCtx context.Context, client *s3.Client, bucket string, expected string) error {
+func waitForBucketPolicy(parentCtx context.Context, client *s3.Client, bucket string, expected string, timeout time.Duration) error {
 	var expectedPolicy PolicyDocument
 	if err := json.Unmarshal([]byte(expected), &expectedPolicy); err != nil {
 		return err
 	}
 
-	return coreweave.PollUntil("bucket versioning configuration", parentCtx, 5*time.Second, 5*time.Minute, func(ctx context.Context) (bool, error) {
+	return coreweave.PollUntil("bucket versioning configuration", parentCtx, 5*time.Second, timeout, func(ctx context.Context) (bool, error) {
 		out, err := client.GetBucketPolicy(ctx, &s3.GetBucketPolicyInput{Bucket: aws.String(bucket)})
 		if err != nil {
 			if isTransientS3Error(err) {
@@ -118,6 +124,15 @@ func (b *BucketPolicyResource) Create(ctx context.Context, req resource.CreateRe
 		return
 	}
 
+	createTimeout, _, _, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, true)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, createTimeout)
+	defer cancel()
+
 	s3c, err := b.client.S3Client(ctx, "")
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create S3 client", err.Error())
@@ -140,7 +155,7 @@ func (b *BucketPolicyResource) Create(ctx context.Context, req resource.CreateRe
 	}
 
 	// wait for bucket policy to be read back from s3 API since it is not guaranteed to propagate immediately
-	if err := waitForBucketPolicy(ctx, s3c, data.Bucket.ValueString(), data.Policy.ValueString()); err != nil {
+	if err := waitForBucketPolicy(ctx, s3c, data.Bucket.ValueString(), data.Policy.ValueString(), coreweave.PollTimeout(ctx, createTimeout)); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Bucket.ValueString())
 		return
 	}
@@ -207,6 +222,15 @@ func (b *BucketPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, true)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+
 	s3c, err := b.client.S3Client(ctx, "")
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create S3 client", err.Error())
@@ -229,7 +253,7 @@ func (b *BucketPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 	}
 
 	// wait for bucket policy to be read back from s3 API since it is not guaranteed to propagate immediately
-	if err := waitForBucketPolicy(ctx, s3c, data.Bucket.ValueString(), data.Policy.ValueString()); err != nil {
+	if err := waitForBucketPolicy(ctx, s3c, data.Bucket.ValueString(), data.Policy.ValueString(), coreweave.PollTimeout(ctx, updateTimeout)); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Bucket.ValueString())
 		return
 	}

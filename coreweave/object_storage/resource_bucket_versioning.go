@@ -13,6 +13,7 @@ import (
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -38,6 +39,7 @@ type BucketVersioningResource struct {
 type BucketVersioningResourceModel struct {
 	Bucket                  types.String                 `tfsdk:"bucket"`
 	VersioningConfiguration VersioningConfigurationModel `tfsdk:"versioning_configuration"`
+	Timeouts                timeouts.Value               `tfsdk:"timeouts"`
 }
 
 type VersioningConfigurationModel struct {
@@ -55,6 +57,10 @@ func (b *BucketVersioningResource) Schema(ctx context.Context, req resource.Sche
 				Required:            true,
 				MarkdownDescription: "The bucket on which to enable or suspend versioning.",
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+			}),
 		},
 		Blocks: map[string]schema.Block{
 			"versioning_configuration": schema.SingleNestedBlock{
@@ -88,8 +94,8 @@ func (b *BucketVersioningResource) Configure(_ context.Context, req resource.Con
 	b.client = client
 }
 
-func waitForBucketVersioning(parentCtx context.Context, client *s3.Client, bucket string, expected s3types.BucketVersioningStatus) error {
-	return coreweave.PollUntil("bucket versioning configuration", parentCtx, 5*time.Second, 5*time.Minute, func(ctx context.Context) (bool, error) {
+func waitForBucketVersioning(parentCtx context.Context, client *s3.Client, bucket string, expected s3types.BucketVersioningStatus, timeout time.Duration) error {
+	return coreweave.PollUntil("bucket versioning configuration", parentCtx, 5*time.Second, timeout, func(ctx context.Context) (bool, error) {
 		out, err := client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: aws.String(bucket)})
 		if err != nil {
 			if isTransientS3Error(err) {
@@ -109,6 +115,15 @@ func (b *BucketVersioningResource) Create(ctx context.Context, req resource.Crea
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	createTimeout, _, _, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, true)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, createTimeout)
+	defer cancel()
 
 	s3Client, err := b.client.S3Client(ctx, "")
 	if err != nil {
@@ -141,7 +156,7 @@ func (b *BucketVersioningResource) Create(ctx context.Context, req resource.Crea
 	}
 
 	// wait for bucket versioning to be read back from s3 API since it is not guaranteed to propagate immediately
-	if err := waitForBucketVersioning(ctx, s3Client, data.Bucket.ValueString(), status); err != nil {
+	if err := waitForBucketVersioning(ctx, s3Client, data.Bucket.ValueString(), status, coreweave.PollTimeout(ctx, createTimeout)); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Bucket.ValueString())
 		return
 	}
@@ -186,6 +201,15 @@ func (b *BucketVersioningResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, true)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+
 	s3Client, err := b.client.S3Client(ctx, "")
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create S3 client", err.Error())
@@ -217,7 +241,7 @@ func (b *BucketVersioningResource) Update(ctx context.Context, req resource.Upda
 	}
 
 	// wait for bucket versioning to be read back from s3 API since it is not guaranteed to propagate immediately
-	if err := waitForBucketVersioning(ctx, s3Client, data.Bucket.ValueString(), status); err != nil {
+	if err := waitForBucketVersioning(ctx, s3Client, data.Bucket.ValueString(), status, coreweave.PollTimeout(ctx, updateTimeout)); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Bucket.ValueString())
 		return
 	}

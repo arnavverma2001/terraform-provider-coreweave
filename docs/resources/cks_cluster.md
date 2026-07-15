@@ -70,6 +70,12 @@ resource "coreweave_cks_cluster" "default" {
     ca     = filebase64("${path.module}/example-ca.crt")
     server = "https://samples.auth0.com/"
   }
+
+  timeouts = {
+    create = "90m"
+    update = "30m"
+    delete = "15m"
+  }
 }
 ```
 
@@ -101,6 +107,7 @@ The prefixes must exist in the cluster's VPC. This field is append-only.
 - `service_cidr_name_v6` (String) IPv6 Service CIDR name. If any IPv6 field is set, then ALL IPv6 fields must be set.
 - `shared_storage_cluster_id` (String) The `cluster_id` of the cluster to share storage with. Must be enabled by CoreWeave support. Contact CoreWeave support if you are interested in this feature.
 - `tailscale` (Attributes) Tailscale configuration for the cluster. Enables cluster access via a Tailscale VPN. (see [below for nested schema](#nestedatt--tailscale))
+- `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 
 ### Read-Only
 
@@ -168,6 +175,16 @@ Optional:
 Required:
 
 - `client_id` (String) The Tailscale Client ID for the federated identity.
+
+
+<a id="nestedatt--timeouts"></a>
+### Nested Schema for `timeouts`
+
+Optional:
+
+- `create` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
+- `delete` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours). Setting a timeout for a Delete operation is only applicable if changes are saved into state before the destroy operation occurs.
+- `update` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
 
 ## Import
 

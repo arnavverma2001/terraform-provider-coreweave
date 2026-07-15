@@ -10,6 +10,7 @@ import (
 	inferencev1 "buf.build/gen/go/coreweave/inference/protocolbuffers/go/coreweave/inference/v1alpha1"
 	"connectrpc.com/connect"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
@@ -163,13 +164,14 @@ type InferenceDeploymentResourceModel struct {
 	Model       *DeploymentModelConfig `tfsdk:"model"`
 	Autoscaling *AutoscalingModel      `tfsdk:"autoscaling"`
 	Traffic     *TrafficModel          `tfsdk:"traffic"`
+	Timeouts    timeouts.Value         `tfsdk:"timeouts"`
 }
 
 func (r *InferenceDeploymentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_inference_deployment"
 }
 
-func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *InferenceDeploymentResource) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Create and manage [CoreWeave Managed Inference](https://docs.coreweave.com/products/inference) deployments. See the [getting started walkthrough](https://docs.coreweave.com/products/inference/getting-started) for the gateway-to-deployment flow.",
 		Attributes: map[string]schema.Attribute{
@@ -383,6 +385,11 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					},
 				},
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+				Delete: true,
+			}),
 		},
 	}
 }
@@ -407,6 +414,12 @@ func (r *InferenceDeploymentResource) Configure(_ context.Context, req resource.
 func (r *InferenceDeploymentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data InferenceDeploymentResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	createTimeout, _, _, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -456,7 +469,7 @@ func (r *InferenceDeploymentResource) Create(ctx context.Context, req resource.C
 			}
 			return d, status.String(), nil
 		},
-		Timeout:    45 * time.Minute,
+		Timeout:    createTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 
@@ -513,6 +526,12 @@ func (r *InferenceDeploymentResource) Update(ctx context.Context, req resource.U
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	updateReq, diags := toUpdateRequest(ctx, &data)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -560,7 +579,7 @@ func (r *InferenceDeploymentResource) Update(ctx context.Context, req resource.U
 			}
 			return d, status.String(), nil
 		},
-		Timeout:    20 * time.Minute,
+		Timeout:    updateTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 
@@ -590,6 +609,12 @@ func (r *InferenceDeploymentResource) Update(ctx context.Context, req resource.U
 func (r *InferenceDeploymentResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var data InferenceDeploymentResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	_, _, deleteTimeout, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -633,7 +658,7 @@ func (r *InferenceDeploymentResource) Delete(ctx context.Context, req resource.D
 			d := getResp.Msg.Deployment
 			return d, d.GetStatus().GetStatus().String(), nil
 		},
-		Timeout:    20 * time.Minute,
+		Timeout:    deleteTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 

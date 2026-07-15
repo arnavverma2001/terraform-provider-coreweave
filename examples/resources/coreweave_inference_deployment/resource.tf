@@ -35,4 +35,10 @@ resource "coreweave_inference_deployment" "example" {
   traffic = {
     weight = 100
   }
+
+  timeouts = {
+    create = "90m"
+    update = "30m"
+    delete = "15m"
+  }
 }

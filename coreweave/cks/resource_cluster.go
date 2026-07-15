@@ -13,10 +13,12 @@ import (
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -35,7 +37,23 @@ import (
 
 const (
 	ServiceAccountOIDCBaseURL = "https://oidc.cks.coreweave.com"
+
+	defaultClusterCreateTimeout = 45 * time.Minute
+	defaultClusterUpdateTimeout = 20 * time.Minute
+	defaultClusterDeleteTimeout = 20 * time.Minute
 )
+
+// clusterOperationTimeouts resolves configured timeouts, falling back to the
+// historical hardcoded defaults when the timeouts block is omitted.
+func clusterOperationTimeouts(ctx context.Context, t timeouts.Value) (create, update, del time.Duration, diags diag.Diagnostics) {
+	create, d := t.Create(ctx, defaultClusterCreateTimeout)
+	diags.Append(d...)
+	update, d = t.Update(ctx, defaultClusterUpdateTimeout)
+	diags.Append(d...)
+	del, d = t.Delete(ctx, defaultClusterDeleteTimeout)
+	diags.Append(d...)
+	return create, update, del, diags
+}
 
 // Ensure provider defined types fully satisfy framework interfaces.
 var (
@@ -164,6 +182,7 @@ type ClusterResourceModel struct {
 	SharedStorageClusterId      types.String              `tfsdk:"shared_storage_cluster_id"` //nolint:staticcheck
 	AdditionalServerSans        types.Set                 `tfsdk:"additional_server_sans"`
 	Tailscale                   *TailscaleResourceModel   `tfsdk:"tailscale"`
+	Timeouts                    timeouts.Value            `tfsdk:"timeouts"`
 }
 
 func nodePortEmpty(np *cksv1beta1.PortRange) bool {
@@ -964,6 +983,11 @@ func (r *ClusterResource) Schema(ctx context.Context, req resource.SchemaRequest
 					},
 				},
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+				Delete: true,
+			}),
 		},
 	}
 }
@@ -991,6 +1015,12 @@ func (r *ClusterResource) Create(ctx context.Context, req resource.CreateRequest
 	var data ClusterResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
 
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	createTimeout, _, _, timeoutDiags := clusterOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -1033,7 +1063,7 @@ func (r *ClusterResource) Create(ctx context.Context, req resource.CreateRequest
 
 			return resp.Msg.Cluster, resp.Msg.Cluster.Status.String(), nil
 		},
-		Timeout: 45 * time.Minute,
+		Timeout: createTimeout,
 	}
 
 	rawCluster, err := conf.WaitForStateContext(ctx)
@@ -1095,6 +1125,12 @@ func (r *ClusterResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := clusterOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var state ClusterResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 
@@ -1131,7 +1167,7 @@ func (r *ClusterResource) Update(ctx context.Context, req resource.UpdateRequest
 
 			return resp.Msg.Cluster, resp.Msg.Cluster.Status.String(), nil
 		},
-		Timeout: 20 * time.Minute,
+		Timeout: updateTimeout,
 	}
 
 	rawCluster, err := conf.WaitForStateContext(ctx)
@@ -1157,6 +1193,12 @@ func (r *ClusterResource) Delete(ctx context.Context, req resource.DeleteRequest
 	var data ClusterResourceModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	_, _, deleteTimeout, timeoutDiags := clusterOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -1196,7 +1238,7 @@ func (r *ClusterResource) Delete(ctx context.Context, req resource.DeleteRequest
 
 			return resp.Msg.Cluster, resp.Msg.Cluster.Status.String(), nil
 		},
-		Timeout: 20 * time.Minute,
+		Timeout: deleteTimeout,
 	}
 
 	_, err = conf.WaitForStateContext(ctx)

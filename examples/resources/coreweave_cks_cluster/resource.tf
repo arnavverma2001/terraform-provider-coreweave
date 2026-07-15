@@ -55,4 +55,10 @@ resource "coreweave_cks_cluster" "default" {
     ca     = filebase64("${path.module}/example-ca.crt")
     server = "https://samples.auth0.com/"
   }
+
+  timeouts = {
+    create = "90m"
+    update = "30m"
+    delete = "15m"
+  }
 }
