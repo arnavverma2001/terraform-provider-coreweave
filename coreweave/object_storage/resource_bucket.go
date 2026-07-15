@@ -15,6 +15,7 @@ import (
 	"github.com/aws/smithy-go/transport/http"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -47,9 +48,10 @@ type BucketResource struct {
 }
 
 type BucketResourceModel struct {
-	Name types.String `tfsdk:"name"`
-	Zone types.String `tfsdk:"zone"`
-	Tags types.Map    `tfsdk:"tags"`
+	Name     types.String   `tfsdk:"name"`
+	Zone     types.String   `tfsdk:"zone"`
+	Tags     types.Map      `tfsdk:"tags"`
+	Timeouts timeouts.Value `tfsdk:"timeouts"`
 }
 
 func (b *BucketResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -79,6 +81,11 @@ func (b *BucketResource) Schema(ctx context.Context, req resource.SchemaRequest,
 				MarkdownDescription: "Map of tags to assign to the bucket.",
 				ElementType:         types.StringType,
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+				Delete: true,
+			}),
 		},
 	}
 }
@@ -156,12 +163,12 @@ func handleS3Error(
 //
 // Returns nil on the desired state; any other error (including timeout)
 // is returned directly.
-func waitForBucket(parentCtx context.Context, client *s3.Client, bucket string, shouldExist bool) error {
+func waitForBucket(parentCtx context.Context, client *s3.Client, bucket string, shouldExist bool, timeout time.Duration) error {
 	operation := "bucket creation"
 	if !shouldExist {
 		operation = "bucket deletion"
 	}
-	return coreweave.PollUntil(operation, parentCtx, 5*time.Second, 5*time.Minute, func(ctx context.Context) (bool, error) {
+	return coreweave.PollUntil(operation, parentCtx, 5*time.Second, timeout, func(ctx context.Context) (bool, error) {
 		_, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
 
 		// desired state: exists
@@ -236,12 +243,12 @@ func eqTag(x, y s3types.Tag) bool {
 	return eqPtr(x.Key, y.Key) && eqPtr(x.Value, y.Value)
 }
 
-func waitForBucketTags(parentCtx context.Context, client *s3.Client, bucket string, expected []s3types.Tag) error {
+func waitForBucketTags(parentCtx context.Context, client *s3.Client, bucket string, expected []s3types.Tag, timeout time.Duration) error {
 	// make a sorted copy of expected
 	exp := append([]s3types.Tag(nil), expected...)
 	slices.SortFunc(exp, cmpTag)
 
-	return coreweave.PollUntil("bucket tag propagation", parentCtx, 5*time.Second, 5*time.Minute, func(ctx context.Context) (bool, error) {
+	return coreweave.PollUntil("bucket tag propagation", parentCtx, 5*time.Second, timeout, func(ctx context.Context) (bool, error) {
 		out, err := client.GetBucketTagging(ctx, &s3.GetBucketTaggingInput{Bucket: aws.String(bucket)})
 		if err != nil {
 			if isTransientS3Error(err) {
@@ -262,6 +269,18 @@ func (b *BucketResource) Create(ctx context.Context, req resource.CreateRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	createTimeout, _, _, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, false)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// Bound the overall create operation (HeadBucket wait + optional tag
+	// propagation). Each PollUntil call uses PollTimeout so sequential polls
+	// share one deadline and cannot stack to 2x the configured create timeout.
+	ctx, cancel := context.WithTimeout(ctx, createTimeout)
+	defer cancel()
 
 	s3Client, err := b.client.S3Client(ctx, data.Zone.ValueString())
 	if err != nil {
@@ -325,7 +344,7 @@ func (b *BucketResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
-	if err := waitForBucket(ctx, s3Client, data.Name.ValueString(), true); err != nil {
+	if err := waitForBucket(ctx, s3Client, data.Name.ValueString(), true, coreweave.PollTimeout(ctx, createTimeout)); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Name.ValueString())
 		return
 	}
@@ -365,7 +384,7 @@ func (b *BucketResource) Create(ctx context.Context, req resource.CreateRequest,
 			return
 		}
 
-		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), tags); err != nil {
+		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), tags, coreweave.PollTimeout(ctx, createTimeout)); err != nil {
 			handleS3Error(err, &resp.Diagnostics, data.Name.ValueString())
 			return
 		}
@@ -450,6 +469,15 @@ func (b *BucketResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, false)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+
 	s3Client, err := b.client.S3Client(ctx, data.Zone.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create S3 client", err.Error())
@@ -482,7 +510,7 @@ func (b *BucketResource) Update(ctx context.Context, req resource.UpdateRequest,
 			return
 		}
 
-		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), tags); err != nil {
+		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), tags, coreweave.PollTimeout(ctx, updateTimeout)); err != nil {
 			handleS3Error(err, &resp.Diagnostics, data.Name.ValueString())
 			return
 		}
@@ -495,7 +523,7 @@ func (b *BucketResource) Update(ctx context.Context, req resource.UpdateRequest,
 			return
 		}
 
-		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), []s3types.Tag{}); err != nil {
+		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), []s3types.Tag{}, coreweave.PollTimeout(ctx, updateTimeout)); err != nil {
 			handleS3Error(err, &resp.Diagnostics, data.Name.ValueString())
 			return
 		}
@@ -513,6 +541,15 @@ func (b *BucketResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	_, _, deleteTimeout, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, false)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
+	defer cancel()
 
 	s3Client, err := b.client.S3Client(ctx, data.Zone.ValueString())
 	if err != nil {
@@ -535,7 +572,7 @@ func (b *BucketResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	}
 
 	// wait for bucket to fully finish deleting
-	if err := waitForBucket(ctx, s3Client, data.Name.ValueString(), false); err != nil {
+	if err := waitForBucket(ctx, s3Client, data.Name.ValueString(), false, coreweave.PollTimeout(ctx, deleteTimeout)); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Name.ValueString())
 		return
 	}

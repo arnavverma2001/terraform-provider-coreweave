@@ -88,6 +88,7 @@ resource "coreweave_object_storage_bucket_lifecycle_configuration" "default" {
 ### Optional
 
 - `rule` (Block List) One or more lifecycle rule blocks (see [below for nested schema](#nestedblock--rule))
+- `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 
 <a id="nestedblock--rule"></a>
 ### Nested Schema for `rule`
@@ -190,6 +191,16 @@ Optional:
 
 - `date` (String) ISO8601 date when objects transition
 - `days` (Number) Number of days after object creation for transition
+
+
+
+<a id="nestedatt--timeouts"></a>
+### Nested Schema for `timeouts`
+
+Optional:
+
+- `create` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
+- `update` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
 
 ## Import
 

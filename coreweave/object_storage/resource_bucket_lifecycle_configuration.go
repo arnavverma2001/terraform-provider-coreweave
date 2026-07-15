@@ -17,6 +17,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int32validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -53,8 +54,9 @@ type BucketLifecycleResource struct {
 
 // BucketLifecycleResourceModel maps resource schema data.
 type BucketLifecycleResourceModel struct {
-	Bucket types.String         `tfsdk:"bucket"`
-	Rule   []LifecycleRuleModel `tfsdk:"rule"`
+	Bucket   types.String         `tfsdk:"bucket"`
+	Rule     []LifecycleRuleModel `tfsdk:"rule"`
+	Timeouts timeouts.Value       `tfsdk:"timeouts"`
 }
 
 // LifecycleRuleModel maps a single lifecycle rule block.
@@ -140,6 +142,10 @@ func (r *BucketLifecycleResource) Schema(ctx context.Context, req resource.Schem
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+			}),
 		},
 		Blocks: map[string]schema.Block{
 			"rule": schema.ListNestedBlock{
@@ -571,12 +577,12 @@ func eqLifecycleRule(a, b s3types.LifecycleRule) bool { //nolint:gocyclo
 	return true
 }
 
-func waitForLifecycleConfig(parentCtx context.Context, client *s3.Client, bucket string, expected s3types.BucketLifecycleConfiguration) (*s3.GetBucketLifecycleConfigurationOutput, error) {
+func waitForLifecycleConfig(parentCtx context.Context, client *s3.Client, bucket string, expected s3types.BucketLifecycleConfiguration, timeout time.Duration) (*s3.GetBucketLifecycleConfigurationOutput, error) {
 	// make a sorted copy of expected rules
 	exp := slices.SortedFunc(slices.Values(expected.Rules), cmpLifecycleRule)
 
 	var out *s3.GetBucketLifecycleConfigurationOutput
-	err := coreweave.PollUntil("bucket lifecycle configuration", parentCtx, 5*time.Second, 5*time.Minute, func(ctx context.Context) (bool, error) {
+	err := coreweave.PollUntil("bucket lifecycle configuration", parentCtx, 5*time.Second, timeout, func(ctx context.Context) (bool, error) {
 		result, err := client.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: aws.String(bucket)})
 		if err != nil {
 			out = nil
@@ -600,6 +606,15 @@ func (r *BucketLifecycleResource) Create(ctx context.Context, req resource.Creat
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	createTimeout, _, _, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, true)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, createTimeout)
+	defer cancel()
 
 	s3c, err := r.client.S3Client(ctx, "")
 	if err != nil {
@@ -633,7 +648,7 @@ func (r *BucketLifecycleResource) Create(ctx context.Context, req resource.Creat
 	}
 
 	// wait for lifecycle config  to be read back from s3 API since it is not guaranteed to propagate immediately
-	if result, err := waitForLifecycleConfig(ctx, s3c, data.Bucket.ValueString(), *lifecycleConfig); err != nil {
+	if result, err := waitForLifecycleConfig(ctx, s3c, data.Bucket.ValueString(), *lifecycleConfig, coreweave.PollTimeout(ctx, createTimeout)); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Bucket.ValueString())
 		return
 	} else {
@@ -810,6 +825,15 @@ func (r *BucketLifecycleResource) Update(ctx context.Context, req resource.Updat
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := objectStorageOperationTimeouts(ctx, data.Timeouts, true)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+
 	s3c, err := r.client.S3Client(ctx, "")
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create S3 client", err.Error())
@@ -836,7 +860,7 @@ func (r *BucketLifecycleResource) Update(ctx context.Context, req resource.Updat
 	}
 
 	// wait for lifecycle config  to be read back from s3 API since it is not guaranteed to propagate immediately
-	if result, err := waitForLifecycleConfig(ctx, s3c, data.Bucket.ValueString(), *lifecycleConfig); err != nil {
+	if result, err := waitForLifecycleConfig(ctx, s3c, data.Bucket.ValueString(), *lifecycleConfig, coreweave.PollTimeout(ctx, updateTimeout)); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Bucket.ValueString())
 		return
 	} else {
