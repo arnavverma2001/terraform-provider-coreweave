@@ -36,7 +36,17 @@ resource "coreweave_object_storage_bucket_versioning" "default" {
 
 ### Optional
 
+- `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `versioning_configuration` (Block, Optional) (see [below for nested schema](#nestedblock--versioning_configuration))
+
+<a id="nestedatt--timeouts"></a>
+### Nested Schema for `timeouts`
+
+Optional:
+
+- `create` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
+- `update` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
+
 
 <a id="nestedblock--versioning_configuration"></a>
 ### Nested Schema for `versioning_configuration`

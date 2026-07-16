@@ -50,6 +50,12 @@ resource "coreweave_inference_deployment" "example" {
   traffic = {
     weight = 100
   }
+
+  timeouts = {
+    create = "90m"
+    update = "30m"
+    delete = "15m"
+  }
 }
 ```
 
@@ -68,6 +74,7 @@ resource "coreweave_inference_deployment" "example" {
 ### Optional
 
 - `disabled` (Boolean) Whether the deployment is disabled.
+- `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `traffic` (Attributes) Traffic configuration. Omit to accept the API default (weight 0, which normalizes to 100% when no other deployment shares the model name). After apply, `weight` is populated from the API. (see [below for nested schema](#nestedatt--traffic))
 
 ### Read-Only
@@ -124,6 +131,16 @@ Optional:
 
 - `engine_config` (Map of String) Engine-specific configuration key/value pairs.
 - `version` (String) The version of the engine. If not set, defaults to the latest available version. Must follow semver format (e.g. `1.2.3`).
+
+
+<a id="nestedatt--timeouts"></a>
+### Nested Schema for `timeouts`
+
+Optional:
+
+- `create` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
+- `delete` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours). Setting a timeout for a Delete operation is only applicable if changes are saved into state before the destroy operation occurs.
+- `update` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
 
 
 <a id="nestedatt--traffic"></a>

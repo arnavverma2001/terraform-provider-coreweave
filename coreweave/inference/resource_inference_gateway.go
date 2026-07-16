@@ -9,6 +9,7 @@ import (
 	inferencev1 "buf.build/gen/go/coreweave/inference/protocolbuffers/go/coreweave/inference/v1alpha1"
 	"connectrpc.com/connect"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -94,13 +95,14 @@ type InferenceGatewayResourceModel struct {
 	Auth                  *GatewayAuthModel           `tfsdk:"auth"`
 	Routing               *GatewayRoutingModel        `tfsdk:"routing"`
 	EndpointConfiguration *EndpointConfigurationModel `tfsdk:"endpoint_configuration"`
+	Timeouts              timeouts.Value              `tfsdk:"timeouts"`
 }
 
 func (r *InferenceGatewayResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_inference_gateway"
 }
 
-func (r *InferenceGatewayResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *InferenceGatewayResource) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Create and manage [CoreWeave Managed Inference](https://docs.coreweave.com/products/inference) gateways. See [gateways](https://docs.coreweave.com/products/inference/gateways) for authentication and routing details.",
 		Attributes: map[string]schema.Attribute{
@@ -261,6 +263,11 @@ func (r *InferenceGatewayResource) Schema(_ context.Context, _ resource.SchemaRe
 					},
 				},
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+				Delete: true,
+			}),
 		},
 	}
 }
@@ -299,6 +306,12 @@ func (r *InferenceGatewayResource) Configure(_ context.Context, req resource.Con
 func (r *InferenceGatewayResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data InferenceGatewayResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	createTimeout, _, _, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -348,7 +361,7 @@ func (r *InferenceGatewayResource) Create(ctx context.Context, req resource.Crea
 			}
 			return gw, status.String(), nil
 		},
-		Timeout:    45 * time.Minute,
+		Timeout:    createTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 
@@ -405,6 +418,12 @@ func (r *InferenceGatewayResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	updateReq, diags := toUpdateGatewayRequest(ctx, &data)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -452,7 +471,7 @@ func (r *InferenceGatewayResource) Update(ctx context.Context, req resource.Upda
 			}
 			return gw, status.String(), nil
 		},
-		Timeout:    20 * time.Minute,
+		Timeout:    updateTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 
@@ -482,6 +501,12 @@ func (r *InferenceGatewayResource) Update(ctx context.Context, req resource.Upda
 func (r *InferenceGatewayResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var data InferenceGatewayResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	_, _, deleteTimeout, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -525,7 +550,7 @@ func (r *InferenceGatewayResource) Delete(ctx context.Context, req resource.Dele
 			gw := getResp.Msg.Gateway
 			return gw, gw.GetStatus().GetStatus().String(), nil
 		},
-		Timeout:    20 * time.Minute,
+		Timeout:    deleteTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 

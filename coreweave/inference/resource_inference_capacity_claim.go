@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	cwvalidators "github.com/coreweave/terraform-provider-coreweave/internal/validators"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -67,13 +68,14 @@ type InferenceCapacityClaimResourceModel struct {
 	// Required
 	Name      types.String                 `tfsdk:"name"`
 	Resources *CapacityClaimResourcesModel `tfsdk:"resources"`
+	Timeouts  timeouts.Value               `tfsdk:"timeouts"`
 }
 
 func (r *InferenceCapacityClaimResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_inference_capacity_claim"
 }
 
-func (r *InferenceCapacityClaimResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *InferenceCapacityClaimResource) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Create and manage [CoreWeave Managed Inference](https://docs.coreweave.com/products/inference) capacity claims for [Dedicated Inference](https://docs.coreweave.com/products/inference/dedicated). See [capacity claims](https://docs.coreweave.com/products/inference/scaling#capacity-claims) for capacity type details.",
 		Attributes: map[string]schema.Attribute{
@@ -191,6 +193,11 @@ func (r *InferenceCapacityClaimResource) Schema(_ context.Context, _ resource.Sc
 					},
 				},
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+				Delete: true,
+			}),
 		},
 	}
 }
@@ -215,6 +222,12 @@ func (r *InferenceCapacityClaimResource) Configure(_ context.Context, req resour
 func (r *InferenceCapacityClaimResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data InferenceCapacityClaimResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	createTimeout, _, _, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -266,7 +279,7 @@ func (r *InferenceCapacityClaimResource) Create(ctx context.Context, req resourc
 			}
 			return cc, status.String(), nil
 		},
-		Timeout:    45 * time.Minute,
+		Timeout:    createTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 
@@ -323,6 +336,12 @@ func (r *InferenceCapacityClaimResource) Update(ctx context.Context, req resourc
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	updateReq, diags := toUpdateCapacityClaimRequest(ctx, &data)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -372,7 +391,7 @@ func (r *InferenceCapacityClaimResource) Update(ctx context.Context, req resourc
 			}
 			return cc, status.String(), nil
 		},
-		Timeout:    20 * time.Minute,
+		Timeout:    updateTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 
@@ -402,6 +421,12 @@ func (r *InferenceCapacityClaimResource) Update(ctx context.Context, req resourc
 func (r *InferenceCapacityClaimResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var data InferenceCapacityClaimResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	_, _, deleteTimeout, timeoutDiags := inferenceOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -443,7 +468,7 @@ func (r *InferenceCapacityClaimResource) Delete(ctx context.Context, req resourc
 			cc := getResp.Msg.GetCapacityClaim()
 			return cc, cc.GetStatus().GetStatus().String(), nil
 		},
-		Timeout:    20 * time.Minute,
+		Timeout:    deleteTimeout,
 		MinTimeout: 5 * time.Second,
 	}
 

@@ -13,6 +13,7 @@ import (
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/hashicorp/terraform-plugin-framework-nettypes/cidrtypes"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -31,6 +32,24 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/zclconf/go-cty/cty"
 )
+
+const (
+	defaultVPCCreateTimeout = 20 * time.Minute
+	defaultVPCUpdateTimeout = 20 * time.Minute
+	defaultVPCDeleteTimeout = 20 * time.Minute
+)
+
+// vpcOperationTimeouts resolves configured timeouts, falling back to the
+// historical hardcoded defaults when the timeouts block is omitted.
+func vpcOperationTimeouts(ctx context.Context, t timeouts.Value) (create, update, del time.Duration, diags diag.Diagnostics) {
+	create, d := t.Create(ctx, defaultVPCCreateTimeout)
+	diags.Append(d...)
+	update, d = t.Update(ctx, defaultVPCUpdateTimeout)
+	diags.Append(d...)
+	del, d = t.Delete(ctx, defaultVPCDeleteTimeout)
+	diags.Append(d...)
+	return create, update, del, diags
+}
 
 // Ensure provider defined types fully satisfy framework interfaces.
 var (
@@ -262,6 +281,7 @@ type VpcResourceModel struct {
 	Ingress      *VpcIngressResourceModel `tfsdk:"ingress"`
 	Egress       *VpcEgressResourceModel  `tfsdk:"egress"`
 	Dhcp         *VpcDhcpResourceModel    `tfsdk:"dhcp"`
+	Timeouts     timeouts.Value           `tfsdk:"timeouts"`
 }
 
 func (v *VpcResourceModel) Set(vpc *networkingv1beta1.VPC) (diagnostics diag.Diagnostics) {
@@ -576,6 +596,11 @@ func (r *VpcResource) Schema(ctx context.Context, req resource.SchemaRequest, re
 					},
 				},
 			},
+			"timeouts": timeouts.Attributes(ctx, timeouts.Opts{
+				Create: true,
+				Update: true,
+				Delete: true,
+			}),
 		},
 	}
 }
@@ -603,6 +628,12 @@ func (r *VpcResource) Create(ctx context.Context, req resource.CreateRequest, re
 	var data VpcResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
 
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	createTimeout, _, _, timeoutDiags := vpcOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -647,7 +678,7 @@ func (r *VpcResource) Create(ctx context.Context, req resource.CreateRequest, re
 
 			return resp.Msg.Vpc, resp.Msg.Vpc.Status.String(), nil
 		},
-		Timeout: 20 * time.Minute,
+		Timeout: createTimeout,
 	}
 
 	rawVpc, err := conf.WaitForStateContext(ctx)
@@ -707,6 +738,12 @@ func (r *VpcResource) Update(ctx context.Context, req resource.UpdateRequest, re
 		return
 	}
 
+	_, updateTimeout, _, timeoutDiags := vpcOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	updateReq, diags := data.ToUpdateRequest(ctx)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -743,7 +780,7 @@ func (r *VpcResource) Update(ctx context.Context, req resource.UpdateRequest, re
 
 			return resp.Msg.Vpc, resp.Msg.Vpc.Status.String(), nil
 		},
-		Timeout: 20 * time.Minute,
+		Timeout: updateTimeout,
 	}
 
 	rawvpc, err := conf.WaitForStateContext(ctx)
@@ -769,6 +806,12 @@ func (r *VpcResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 	var data VpcResourceModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	_, _, deleteTimeout, timeoutDiags := vpcOperationTimeouts(ctx, data.Timeouts)
+	resp.Diagnostics.Append(timeoutDiags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -808,7 +851,7 @@ func (r *VpcResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 
 			return resp.Msg.Vpc, resp.Msg.Vpc.Status.String(), nil
 		},
-		Timeout: 20 * time.Minute,
+		Timeout: deleteTimeout,
 	}
 
 	_, err = conf.WaitForStateContext(ctx)
